@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -28,7 +30,27 @@ jobs:
           gradle-version: '8.9'
 
       - name: Extract project
-        run: unzip -q FSOCIETY-Web-GitHub.zip -d extracted
+        run: |
+          # Vale cualquier nombre que empiece por FSOCIETY-Web-GitHub: se usa el ZIP sano subido mas tarde.
+          BEST=""
+          NEWEST=0
+          for ZIP in FSOCIETY-Web-GitHub*.zip; do
+            if ! unzip -tq "$ZIP" > /dev/null 2>&1; then
+              echo "Ignorado, esta vacio o roto: $ZIP"
+              continue
+            fi
+            WHEN=$(git log -1 --format=%ct -- "$ZIP")
+            if [ "${WHEN:-0}" -ge "$NEWEST" ]; then
+              BEST="$ZIP"
+              NEWEST="${WHEN:-0}"
+            fi
+          done
+          if [ -z "$BEST" ]; then
+            echo "::error::No hay ningun ZIP valido. Sube el ZIP sin renombrarlo en GitHub."
+            exit 1
+          fi
+          echo "Usando: $BEST"
+          unzip -q "$BEST" -d extracted
 
       - name: Prepare signature
         env:
