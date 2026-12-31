@@ -1,0 +1,85 @@
+name: Build APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract project
+        run: |
+          BEST=""; NEWEST=0
+          for ZIP in *.zip; do
+            [ -e "$ZIP" ] || continue
+            unzip -tq "$ZIP" > /dev/null 2>&1 || { echo "Ignorado (vacio o roto): $ZIP"; continue; }
+            WHEN=$(git log -1 --format=%ct -- "$ZIP" 2>/dev/null || echo 0)
+            [ "${WHEN:-0}" -ge "$NEWEST" ] && { BEST="$ZIP"; NEWEST="${WHEN:-0}"; }
+          done
+          [ -n "$BEST" ] || { echo "::error::No hay ningun ZIP valido."; exit 1; }
+          echo "Usando: $BEST"
+          unzip -q "$BEST" -d extracted
+          PROJECT=$(dirname "$(find extracted -name settings.gradle -print -quit)")
+          [ -n "$PROJECT" ] || { echo "::error::No se encuentra el proyecto en el ZIP."; exit 1; }
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+
+      - name: Prepare signature
+        env:
+          AH_SIGN: ${{ secrets.AH_SIGN }}
+        run: |
+          echo "AH_BUILD=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          if [ -z "$AH_SIGN" ]; then
+            echo "Sin secreto AH_SIGN: firma de pruebas, no se publica release."
+            exit 0
+          fi
+          PASS="${AH_SIGN%%:*}"
+          echo "::add-mask::$PASS"
+          printf '%s' "${AH_SIGN#*:}" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/release.p12"
+          keytool -list -keystore "$RUNNER_TEMP/release.p12" -storepass "$PASS" -alias release > /dev/null
+          echo "AH_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          echo "AH_KEYSTORE_PASS=$PASS" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        env:
+          AH_OBF: ${{ vars.AH_OBF }}
+        run: gradle -p "$PROJECT" assembleDebug
+
+      - name: Locate APK
+        run: echo "APK=$(find "$PROJECT" -path '*/outputs/apk/debug/*.apk' -print -quit)" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Al-Hisbah-Browser-APK
+          path: ${{ env.APK }}
+          if-no-files-found: error
+
+      - name: Publish release
+        if: env.AH_KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$APK" Al-Hisbah-Browser.apk
+          gh release create "v2.1-b$AH_BUILD" Al-Hisbah-Browser.apk --title "Al-Hisbah Browser 2.1 ($AH_BUILD)" --notes "Descarga Al-Hisbah-Browser.apk e instalalo."
